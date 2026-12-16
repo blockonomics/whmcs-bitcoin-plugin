@@ -613,13 +613,18 @@ class Blockonomics
      */
     public function applyMarginAndConvertToBits($fiat_amount, $price, $blockonomics_currency)
     {
+        $supportedCurrency = $this->getSupportedCurrencies();
+        if (!isset($supportedCurrency[$blockonomics_currency])) {
+            http_response_code(400);
+            exit('Unsupported cryptocurrency');
+        }
+
         $margin = floatval($this->getMargin());
         if ($margin > 0) {
             // lower price means customers need to pay more crypto for the same fiat amount
             $price = $price * 100 / (100 + $margin);
         }
 
-        $supportedCurrency = $this->getSupportedCurrencies();
         $crypto = $supportedCurrency[$blockonomics_currency];
 
         $multiplier = pow(10, $crypto['decimals']);
@@ -731,9 +736,9 @@ class Blockonomics
         $encryption_algorithm = 'AES-128-CBC';
         $hashing_algorith = 'sha256';
         $secret = $this->getCallbackSecret();
-        // prevent decrypt failing when $hash is not hex or has odd length
-        if (strlen($hash) % 2 || !ctype_xdigit($hash)) {
-            return '';
+        // prevent decrypt failing when $hash is empty, not hex, or has odd length
+        if (empty($hash) || strlen($hash) % 2 || !ctype_xdigit($hash)) {
+            return null;
         }
 
         // we'll need the binary cipher
@@ -749,7 +754,15 @@ class Blockonomics
             OPENSSL_RAW_DATA,
             $iv
         );
+        if ($decrypted === false) {
+            return null;
+        }
+
         $parts = explode(':', $decrypted);
+        if (count($parts) !== 4 || !ctype_digit($parts[0]) || intval($parts[0]) <= 0 || !is_numeric($parts[1]) || $parts[2] === '') {
+            return null;
+        }
+
         $order_info = new stdClass();
         $order_info->id_order = intval($parts[0]);
         $order_info->value = floatval($parts[1]);
@@ -904,6 +917,9 @@ class Blockonomics
     public function processOrderHash($order_hash, $blockonomics_currency)
     {
         $order_info = $this->decryptHash($order_hash);
+        if (!is_object($order_info)) {
+            return false;
+        }
         // Fetch all orders by id
         $orders = $this->getAllOrdersById($order_info->id_order);
         if ($orders) {

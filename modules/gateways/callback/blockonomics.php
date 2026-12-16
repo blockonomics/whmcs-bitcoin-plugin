@@ -82,7 +82,12 @@ $confirmations = $blockonomics->getConfirmations();
 
 
 $blockonomics_currency_code = $order['blockonomics_currency'];
-$blockonomics_currency = $blockonomics->getSupportedCurrencies()[$blockonomics_currency_code];
+$supported_currencies = $blockonomics->getSupportedCurrencies();
+if (!isset($supported_currencies[$blockonomics_currency_code]) || !is_numeric($value) || floatval($value) <= 0 || !is_numeric($bits) || floatval($bits) <= 0) {
+    logTransaction($gatewayParams['name'], array_merge($_GET, ['secret' => '***', 'invoice_id' => $invoiceId, 'bits' => $bits, 'currency' => $blockonomics_currency_code]), 'Ignored: invalid order or callback value');
+    exit();
+}
+$blockonomics_currency = $supported_currencies[$blockonomics_currency_code];
 if ($blockonomics_currency_code == 'btc' || $blockonomics_currency_code == 'usdt') {
     $subdomain = 'www';
 } else {
@@ -138,6 +143,14 @@ $paymentAmount = $blockonomics->convertPercentPaidToInvoiceCurrency($order, $per
 $invoiceId = checkCbInvoiceID($invoiceId, $gatewayParams['name']);
 
 $callback_txid = $txid;
+
+if ($paymentAmount <= 0) {
+    logTransaction($gatewayParams['name'], array_merge($_GET, ['secret' => '***', 'invoice_id' => $invoiceId, 'payment_amount' => $paymentAmount]), 'Ignored: payment amount rounds to zero');
+    $blockonomics->updateOrderInDb($order['addr'], $callback_txid, 2, $value);
+    $blockonomics->releaseInvoicePendingIfNoPendingCryptoOrders($invoiceId, $confirmations);
+    $blockonomics->updateInvoiceNote($invoiceId, null);
+    exit();
+}
 
 if ($txid == 'WarningThisIsAGeneratedTestPaymentAndNotARealBitcoinTransaction') {
     // If this is test transaction, generate new transaction ID

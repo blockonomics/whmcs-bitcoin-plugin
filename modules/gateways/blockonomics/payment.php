@@ -12,6 +12,12 @@ use WHMCS\Database\Capsule;
 
 define('CLIENTAREA', true);
 
+// Die if module is not active.
+$gatewayParams = getGatewayVariables('blockonomics');
+if (empty($gatewayParams['type'])) {
+    exit('Module Not Activated');
+}
+
 // Init Blockonomics class
 $blockonomics = new Blockonomics();
 $blockonomics->createOrderTableIfNotExist();
@@ -30,45 +36,60 @@ $ca->initPage();
  * SET POST PARAMETERS TO VARIABLES AND CHECK IF THEY EXIST
  */
 $show_order = isset($_GET["show_order"]) ? htmlspecialchars($_GET['show_order']) : "";
-$crypto = isset($_GET["crypto"]) ? htmlspecialchars($_GET['crypto']) : "";
+$crypto = isset($_GET["crypto"]) ? strtolower(htmlspecialchars($_GET['crypto'])) : "";
 $select_crypto = isset($_GET["select_crypto"]) ? htmlspecialchars($_GET['select_crypto']) : "";
 $finish_order = isset($_GET["finish_order"]) ? htmlspecialchars($_GET['finish_order']) : "";
 $get_order = isset($_GET['get_order']) ? htmlspecialchars($_GET['get_order']) : "";
 $txhash = isset($_GET['txhash']) ? htmlspecialchars($_GET['txhash']) : "";
 $txn_submitted = isset($_GET['txn_submitted']) ? htmlspecialchars($_GET['txn_submitted']) : "";
 
-function blockonomics_get_non_payable_invoice($blockonomics, $order_hash)
+function blockonomics_get_invoice_from_hash($blockonomics, $order_hash)
 {
-    if (empty($order_hash)) {
-        return null;
-    }
-
     $order_info = $blockonomics->decryptHash($order_hash);
     if (!is_object($order_info) || empty($order_info->id_order)) {
         return null;
     }
 
-    $invoice = Capsule::table('tblinvoices')
+    return Capsule::table('tblinvoices')
         ->select('id', 'status')
         ->where('id', $order_info->id_order)
         ->first();
-
-    if (!$invoice || !in_array($invoice->status, ['Paid', 'Cancelled', 'Refunded'])) {
-        return null;
-    }
-
-    return $invoice;
 }
 
-if ($txn_submitted) {
-    $blockonomics->recordTxnSubmitted($txn_submitted, $crypto, $txhash);
+$hash_params = array_values(array_filter(
+    [$txn_submitted, $show_order, $select_crypto, $finish_order, $get_order],
+    function ($value) {
+        return $value !== '';
+    }
+));
+
+if (count($hash_params) > 1) {
+    http_response_code(400);
     exit();
 }
 
-$order_hash = $show_order ?: $select_crypto ?: $finish_order ?: $get_order;
-$non_payable_invoice = blockonomics_get_non_payable_invoice($blockonomics, $order_hash);
+$order_hash = $hash_params[0] ?? '';
+$is_no_crypto_page = ($crypto === 'empty' && $order_hash === '');
 
-if ($non_payable_invoice && $get_order) {
+if ($order_hash === '' && !$is_no_crypto_page) {
+    http_response_code(400);
+    exit();
+}
+
+$invoice = null;
+if ($order_hash !== '') {
+    $invoice = blockonomics_get_invoice_from_hash($blockonomics, $order_hash);
+    if (!$invoice) {
+        http_response_code(400);
+        exit();
+    }
+}
+
+$non_payable_invoice = ($invoice && in_array($invoice->status, ['Paid', 'Cancelled', 'Refunded'])) ? $invoice : null;
+
+if ($non_payable_invoice && $txn_submitted) {
+    exit();
+} else if ($non_payable_invoice && $get_order) {
     http_response_code(409);
     header('Content-Type: application/json');
     exit(json_encode(['error' => 'invoice_not_payable']));
@@ -82,27 +103,50 @@ if ($non_payable_invoice && $get_order) {
         'invoice_status' => $non_payable_invoice->status,
         'invoice_url' => \App::getSystemURL() . 'viewinvoice.php?id=' . $non_payable_invoice->id,
     ]);
-} else if($crypto === "empty"){
+    $ca->assign('_BLOCKLANG', $_BLOCKLANG);
+    $ca->output();
+    exit();
+}
+
+if (($show_order || $get_order || $txn_submitted) && $crypto === '') {
+    http_response_code(400);
+    exit();
+}
+
+if ($crypto !== '' && !$is_no_crypto_page) {
+    $allowed_cryptos = ($show_order || $get_order)
+        ? $blockonomics->getCheckoutCurrencies()
+        : $blockonomics->getSupportedCurrencies();
+    if (!isset($allowed_cryptos[$crypto])) {
+        http_response_code(400);
+        exit();
+    }
+}
+
+if ($txn_submitted) {
+    $blockonomics->recordTxnSubmitted($txn_submitted, $crypto, $txhash);
+    exit();
+} else if ($is_no_crypto_page) {
     $blockonomics->load_blockonomics_template($ca, 'no_crypto_selected');
-}else if ($show_order && $crypto) {
+} else if ($show_order && $crypto) {
     $blockonomics->load_checkout_template($ca, $show_order, $crypto);
-}else if ($select_crypto) {
+} else if ($select_crypto) {
     $blockonomics->load_blockonomics_template($ca, 'crypto_options', array(
         "cryptos" => $blockonomics->getCheckoutCurrencies(),
         "order_hash" => $select_crypto
     ));
-}else if ($finish_order) {
+} else if ($finish_order) {
     if ($crypto == "usdt") {
         if (!$blockonomics->process_token_order($finish_order, $crypto, $txhash)) {
             exit($_BLOCKLANG['error']['paymentFailed']);
         }
     }
     $blockonomics->redirect_finish_order($finish_order);
-}else if ($get_order && $crypto) {
+} else if ($get_order && $crypto) {
     $existing_order = $blockonomics->processOrderHash($get_order, $crypto);
     
     // No order exists, exit
-    if (is_null($existing_order->id_order)) {
+    if (!is_object($existing_order) || is_null($existing_order->id_order)) {
         exit();
     } else {
         $order_amount = $blockonomics->fix_displaying_small_values($existing_order->bits, $existing_order->blockonomics_currency);
