@@ -843,10 +843,11 @@ class Blockonomics
             if ($order->blockonomics_currency == $blockonomics_currency && $order->status == -1) {
                 $order->value = $supplied_info->value;
                 $order->currency = $supplied_info->currency;
+                $order->basecurrencyamount = $supplied_info->basecurrencyamount;
                 $order->bits = $this->convertFiatToBlockonomicsCurrency($order->value, $order->currency, $blockonomics_currency);
                 $order->timestamp = time();
                 $order->time_remaining = $this->getTimePeriod()*60;
-                $this->updateOrderExpected($order->addr, $order->blockonomics_currency, $order->timestamp, $order->value, $order->bits);
+                $this->updateOrderExpected($order->addr, $order->blockonomics_currency, $order->timestamp, $order->value, $order->bits, $order->basecurrencyamount);
                 return $order;
             }
         }
@@ -1046,7 +1047,7 @@ class Blockonomics
     /*
      * Update existing order's expected amount and FIAT amount. Use WHMCS invoice id as key
      */
-    public function updateOrderExpected($address, $blockonomics_currency, $timestamp, $value, $bits)
+    public function updateOrderExpected($address, $blockonomics_currency, $timestamp, $value, $bits, $basecurrencyamount)
     {
         try {
             Capsule::table('blockonomics_orders')
@@ -1056,6 +1057,7 @@ class Blockonomics
                         'blockonomics_currency' => $blockonomics_currency,
                         'value' => $value,
                         'bits' => $bits,
+                        'basecurrencyamount' => $basecurrencyamount,
                         'timestamp' => $timestamp,
                     ]
                 );
