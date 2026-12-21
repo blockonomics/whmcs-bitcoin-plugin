@@ -10,6 +10,7 @@ if (!defined("WHMCS")) {
 }
 
 use Blockonomics\Blockonomics;
+use WHMCS\Database\Capsule;
 
 // Init Blockonomics class
 $blockonomics = new Blockonomics();
@@ -67,7 +68,11 @@ if ($rbf && $status < 2) {
     exit();
 }
 
-if ($order['status'] == 2) {
+$confirmations = $blockonomics->getConfirmations();
+$invoice_status = Capsule::table('tblinvoices')->where('id', $order['order_id'])->value('status');
+
+// after a confirmed payment, check if invoice is not paid or cancelled or refunded before accepting another payment
+if ($order['status'] == 2 && ($status < $confirmations || $txid === $order['txid'] || in_array($invoice_status, ['Paid', 'Cancelled', 'Refunded']))) {
     logModuleCall('blockonomics', 'callback_order_already_confirmed',
         ['addr' => $addr, 'txid' => $txid, 'status' => $status, 'value' => $value, 'order_id' => $order['order_id'], 'order_status' => $order['status']],
         'Order already confirmed, callback ignored');
@@ -76,8 +81,6 @@ if ($order['status'] == 2) {
 
 $invoiceId = $order['order_id'];
 $bits = $order['bits'];
-
-$confirmations = $blockonomics->getConfirmations();
 
 
 
