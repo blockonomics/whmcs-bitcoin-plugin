@@ -13,8 +13,6 @@ require_once __DIR__ . '/../../../includes/gatewayfunctions.php';
 
 class Blockonomics
 {
-    private $version = '2.1.1';
-
     const BASE_URL = 'https://www.blockonomics.co';
     const BCH_BASE_URL = 'https://bch.blockonomics.co';
 
@@ -31,7 +29,8 @@ class Blockonomics
      */
     public function getVersion()
     {
-        return $this->version;
+        $manifest = json_decode(file_get_contents(__DIR__ . '/whmcs.json'), true);
+        return $manifest['version'] ?? '';
     }
 
     /*
@@ -377,6 +376,8 @@ class Blockonomics
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 8);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 8);
         
         if (!empty($headers)) {
             curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
@@ -460,6 +461,8 @@ class Blockonomics
         $address_ch = curl_init();
         curl_setopt($address_ch, CURLOPT_URL, $address_url);
         curl_setopt($address_ch, CURLOPT_RETURNTRANSFER, 1);
+        curl_setopt($address_ch, CURLOPT_TIMEOUT, 8);
+        curl_setopt($address_ch, CURLOPT_CONNECTTIMEOUT, 8);
         curl_setopt($address_ch, CURLOPT_CUSTOMREQUEST, 'POST');
         curl_setopt($address_ch, CURLOPT_HTTPHEADER, [
             'Authorization: Bearer ' . $this->getApiKey()
@@ -468,6 +471,8 @@ class Blockonomics
         $price_ch = curl_init();
         curl_setopt($price_ch, CURLOPT_URL, $price_url);
         curl_setopt($price_ch, CURLOPT_RETURNTRANSFER, 1);
+        curl_setopt($price_ch, CURLOPT_TIMEOUT, 8);
+        curl_setopt($price_ch, CURLOPT_CONNECTTIMEOUT, 8);
 
         $mh = curl_multi_init();
         curl_multi_add_handle($mh, $address_ch);
@@ -554,6 +559,8 @@ class Blockonomics
             $ch = curl_init();
             curl_setopt($ch, CURLOPT_URL, $this->buildNewAddressUrl($code));
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 8);
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 8);
             curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'POST');
             curl_setopt($ch, CURLOPT_HTTPHEADER, [
                 'Authorization: Bearer ' . $this->getApiKey()
@@ -606,13 +613,18 @@ class Blockonomics
      */
     public function applyMarginAndConvertToBits($fiat_amount, $price, $blockonomics_currency)
     {
+        $supportedCurrency = $this->getSupportedCurrencies();
+        if (!isset($supportedCurrency[$blockonomics_currency])) {
+            http_response_code(400);
+            exit('Unsupported cryptocurrency');
+        }
+
         $margin = floatval($this->getMargin());
         if ($margin > 0) {
             // lower price means customers need to pay more crypto for the same fiat amount
             $price = $price * 100 / (100 + $margin);
         }
 
-        $supportedCurrency = $this->getSupportedCurrencies();
         $crypto = $supportedCurrency[$blockonomics_currency];
 
         $multiplier = pow(10, $crypto['decimals']);
@@ -724,9 +736,9 @@ class Blockonomics
         $encryption_algorithm = 'AES-128-CBC';
         $hashing_algorith = 'sha256';
         $secret = $this->getCallbackSecret();
-        // prevent decrypt failing when $hash is not hex or has odd length
-        if (strlen($hash) % 2 || !ctype_xdigit($hash)) {
-            return '';
+        // prevent decrypt failing when $hash is empty, not hex, or has odd length
+        if (empty($hash) || strlen($hash) % 2 || !ctype_xdigit($hash)) {
+            return null;
         }
 
         // we'll need the binary cipher
@@ -742,7 +754,15 @@ class Blockonomics
             OPENSSL_RAW_DATA,
             $iv
         );
+        if ($decrypted === false) {
+            return null;
+        }
+
         $parts = explode(':', $decrypted);
+        if (count($parts) !== 4 || !ctype_digit($parts[0]) || intval($parts[0]) <= 0 || !is_numeric($parts[1]) || $parts[2] === '') {
+            return null;
+        }
+
         $order_info = new stdClass();
         $order_info->id_order = intval($parts[0]);
         $order_info->value = floatval($parts[1]);
@@ -801,12 +821,12 @@ class Blockonomics
     /*
      * Check for pending orders and return if exists
      */
-    public function getPendingOrder($orders)
+    public function getPendingOrder($orders, $blockonomics_currency)
     {
         $network_confirmations = $this->getConfirmations();
         foreach ($orders as $order) {
             //check if status 0 or 1
-            if ($order->status > -1 && $order->status < $network_confirmations) {
+            if ($order->blockonomics_currency == $blockonomics_currency && $order->status > -1 && $order->status < $network_confirmations) {
                 return $order;
             }
         }
@@ -823,10 +843,11 @@ class Blockonomics
             if ($order->blockonomics_currency == $blockonomics_currency && $order->status == -1) {
                 $order->value = $supplied_info->value;
                 $order->currency = $supplied_info->currency;
+                $order->basecurrencyamount = $supplied_info->basecurrencyamount;
                 $order->bits = $this->convertFiatToBlockonomicsCurrency($order->value, $order->currency, $blockonomics_currency);
                 $order->timestamp = time();
                 $order->time_remaining = $this->getTimePeriod()*60;
-                $this->updateOrderExpected($order->addr, $order->blockonomics_currency, $order->timestamp, $order->value, $order->bits);
+                $this->updateOrderExpected($order->addr, $order->blockonomics_currency, $order->timestamp, $order->value, $order->bits, $order->basecurrencyamount);
                 return $order;
             }
         }
@@ -897,11 +918,14 @@ class Blockonomics
     public function processOrderHash($order_hash, $blockonomics_currency)
     {
         $order_info = $this->decryptHash($order_hash);
+        if (!is_object($order_info)) {
+            return false;
+        }
         // Fetch all orders by id
         $orders = $this->getAllOrdersById($order_info->id_order);
         if ($orders) {
             // Check for pending payments and return the order
-            $pending_payment = $this->getPendingOrder($orders);
+            $pending_payment = $this->getPendingOrder($orders, $blockonomics_currency);
             if ($pending_payment) {
                 return $pending_payment;
             }
@@ -964,6 +988,7 @@ class Blockonomics
     {
         try {
             $existing_order = Capsule::table('blockonomics_orders')
+            ->where('blockonomics_currency', 'usdt')
             ->where('txid', $txnid)
             ->first();
         } catch (Exception $e) {
@@ -1023,7 +1048,7 @@ class Blockonomics
     /*
      * Update existing order's expected amount and FIAT amount. Use WHMCS invoice id as key
      */
-    public function updateOrderExpected($address, $blockonomics_currency, $timestamp, $value, $bits)
+    public function updateOrderExpected($address, $blockonomics_currency, $timestamp, $value, $bits, $basecurrencyamount)
     {
         try {
             Capsule::table('blockonomics_orders')
@@ -1033,6 +1058,7 @@ class Blockonomics
                         'blockonomics_currency' => $blockonomics_currency,
                         'value' => $value,
                         'bits' => $bits,
+                        'basecurrencyamount' => $basecurrencyamount,
                         'timestamp' => $timestamp,
                     ]
                 );
@@ -1260,6 +1286,8 @@ class Blockonomics
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_URL, self::STORES_URL);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 8);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 8);
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
         curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
@@ -1367,7 +1395,7 @@ class Blockonomics
 
         logModuleCall('blockonomics', 'monitor_tx_request',
             ['url' => $monitor_url, 'data' => $post_data],
-            null, null, [$this->getApiKey()]);
+            null, null, [$this->getApiKey(), $callback_secret]);
 
         try {
             $headers = [
@@ -1379,7 +1407,7 @@ class Blockonomics
 
             logModuleCall('blockonomics', 'monitor_tx_response',
                 ['url' => $monitor_url, 'data' => $post_data],
-                $response, null, [$this->getApiKey()]);
+                $response, null, [$this->getApiKey(), $callback_secret]);
 
             // txhash stays stored at status -1 on failure so callback can still correlate and retry remains possible
             if ($response['http_code'] !== 200) {
@@ -1414,6 +1442,8 @@ class Blockonomics
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 8);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 8);
         curl_setopt($ch, CURLOPT_POST, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
         
