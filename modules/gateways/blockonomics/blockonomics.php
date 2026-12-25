@@ -821,12 +821,12 @@ class Blockonomics
     /*
      * Check for pending orders and return if exists
      */
-    public function getPendingOrder($orders)
+    public function getPendingOrder($orders, $blockonomics_currency)
     {
         $network_confirmations = $this->getConfirmations();
         foreach ($orders as $order) {
             //check if status 0 or 1
-            if ($order->status > -1 && $order->status < $network_confirmations) {
+            if ($order->blockonomics_currency == $blockonomics_currency && $order->status > -1 && $order->status < $network_confirmations) {
                 return $order;
             }
         }
@@ -925,7 +925,7 @@ class Blockonomics
         $orders = $this->getAllOrdersById($order_info->id_order);
         if ($orders) {
             // Check for pending payments and return the order
-            $pending_payment = $this->getPendingOrder($orders);
+            $pending_payment = $this->getPendingOrder($orders, $blockonomics_currency);
             if ($pending_payment) {
                 return $pending_payment;
             }
@@ -988,6 +988,7 @@ class Blockonomics
     {
         try {
             $existing_order = Capsule::table('blockonomics_orders')
+            ->where('blockonomics_currency', 'usdt')
             ->where('txid', $txnid)
             ->first();
         } catch (Exception $e) {
