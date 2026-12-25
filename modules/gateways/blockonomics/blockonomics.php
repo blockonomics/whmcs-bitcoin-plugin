@@ -1395,7 +1395,7 @@ class Blockonomics
 
         logModuleCall('blockonomics', 'monitor_tx_request',
             ['url' => $monitor_url, 'data' => $post_data],
-            null, null, [$this->getApiKey()]);
+            null, null, [$this->getApiKey(), $callback_secret]);
 
         try {
             $headers = [
@@ -1407,7 +1407,7 @@ class Blockonomics
 
             logModuleCall('blockonomics', 'monitor_tx_response',
                 ['url' => $monitor_url, 'data' => $post_data],
-                $response, null, [$this->getApiKey()]);
+                $response, null, [$this->getApiKey(), $callback_secret]);
 
             // txhash stays stored at status -1 on failure so callback can still correlate and retry remains possible
             if ($response['http_code'] !== 200) {
